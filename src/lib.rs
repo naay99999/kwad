@@ -1,0 +1,13 @@
+pub mod detect;
+pub mod exec;
+pub mod filetype;
+pub mod fsops;
+pub mod git;
+pub mod journal;
+pub mod model;
+pub mod plan;
+pub mod report;
+pub mod scan;
+pub mod text;
+pub mod tui;
+pub mod undo;

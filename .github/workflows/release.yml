@@ -1,0 +1,29 @@
+# Pushing a tag such as v0.1.0 tests, builds and publishes that version.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag matches Cargo.toml
+        run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy \
+            --target aarch64-apple-darwin,x86_64-apple-darwin
+          rustup default stable
+      - run: ./check.sh
+      - run: ./packaging/package.sh "$GITHUB_REPOSITORY"
+      - name: Publish
+        run: gh release create "$TAG" target/dist/*.tar.gz target/dist/kwad.rb --title "$TAG" --generate-notes
