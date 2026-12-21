@@ -1,5 +1,5 @@
 class Kwad < Formula
-  desc "Review and clear out files, one approved change at a time"
+  desc "Free up disk space, sorted by risk, one approved change at a time"
   homepage "https://github.com/@REPO@"
   url "@URL@"
   version "@VERSION@"
@@ -15,6 +15,6 @@ class Kwad < Formula
   test do
     (testpath/"Downloads/a.txt").write "same"
     (testpath/"Downloads/a (1).txt").write "same"
-    assert_match "Identical to a.txt", shell_output("#{bin}/kwad scan")
+    assert_match "Identical to a.txt", shell_output("#{bin}/kwad scan --tidy #{testpath}/Downloads")
   end
 end
