@@ -10,7 +10,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{App, Edit, Pane, Screen};
-use crate::exec::Outcome;
+use crate::exec::{OpResult, Outcome};
 use crate::model::{Action, ActionKind};
 use crate::plan::DraftPlan;
 use crate::text;
@@ -76,6 +76,11 @@ pub(super) fn draw_undo(f: &mut Frame, plan: &UndoPlan, home: &Path, scroll: usi
                 wrapped(&mut lines, &text::warning(why), INDENT, width, yellow());
             }
         }
+    }
+    if plan.deleted() > 0 {
+        lines.push(Line::default());
+        let lost = text::deleted_for_good(plan.deleted());
+        wrapped(&mut lines, &text::warning(&lost), 0, width, yellow());
     }
     let place = text::home_path(plan.root(), home);
     let footer = Line::from(text::KEYS_UNDO).dim();
@@ -155,13 +160,21 @@ fn yellow() -> Style {
 fn selection(app: &App) -> String {
     let rows = app.proposals.iter().zip(&app.chosen);
     let sizes: Vec<u64> = rows.filter(|(_, c)| **c).map(|(p, _)| p.size).collect();
-    text::selection(sizes.len(), sizes.iter().sum())
+    let selection = text::selection(sizes.len(), sizes.iter().sum());
+    match app.free_space {
+        Some((_, now)) => format!("{} · {selection}", text::free_space(now)),
+        None => selection,
+    }
 }
 
 /// Groups on the left, the current group's files on the right, and details of
 /// whatever the cursor is on below both.
 fn list(f: &mut Frame, app: &App, place: &str, footer: Line) {
-    let (body, _) = chrome(f, place, &selection(app), footer);
+    let (body, bottom_rule) = chrome(f, place, &selection(app), footer);
+    if app.free_space.is_some() {
+        let more = Line::from(text::OTHER_COMMANDS).dim();
+        f.render_widget(more, bottom_rule);
+    }
     if app.groups.is_empty() {
         f.render_widget(Line::from(text::NOTHING_TO_CLEAR), body);
         return;
@@ -255,6 +268,7 @@ fn file_row(app: &App, i: usize, width: usize) -> Line<'static> {
     let action = app.actions[i].as_ref();
     let verb = pad(text::action_verb(action.map(Action::kind)), 6);
     let verb = match action {
+        Some(Action::Delete) => verb.red().bold(),
         Some(Action::Trash) => verb.red(),
         _ => verb.into(),
     };
@@ -321,7 +335,7 @@ fn edit(app: &App, width: usize) -> Vec<Line<'static>> {
             for (i, kind) in p.allowed.iter().enumerate() {
                 let marker = if i == *index { "▸ " } else { "  " };
                 let verb = text::action_verb(Some(*kind));
-                let more = if *kind == ActionKind::Trash {
+                let more = if matches!(kind, ActionKind::Delete | ActionKind::Trash) {
                     ""
                 } else {
                     "…"
@@ -354,6 +368,20 @@ fn summary(plan: &DraftPlan, app: &App, width: usize) -> Vec<Line<'static>> {
         }
         lines.push(Line::default());
     }
+    let (deleted, rest): (Vec<_>, Vec<_>) = plan
+        .ops()
+        .iter()
+        .partition(|op| op.action == Action::Delete);
+    let deleting = text::heading_delete(deleted.len(), plan.bytes(&Action::Delete));
+    if !deleted.is_empty() {
+        // On top, where no list or warning can push it off the screen.
+        wrapped(&mut lines, &deleting, 0, width, Style::new().bold().red());
+        for op in deleted {
+            wrapped(&mut lines, &short(&op.path), 2, width, Style::new());
+        }
+        wrapped(&mut lines, text::LOSES_EDITS, 2, width, yellow());
+        lines.push(Line::default());
+    }
     // Before the file lists, which can be longer than the screen.
     if !plan.warnings().is_empty() {
         lines.push(Line::from(text::HEADING_WARNINGS).bold());
@@ -363,9 +391,9 @@ fn summary(plan: &DraftPlan, app: &App, width: usize) -> Vec<Line<'static>> {
         lines.push(Line::default());
     }
     let (trashed, kept): (Vec<_>, Vec<_>) =
-        plan.ops().iter().partition(|op| op.action == Action::Trash);
+        rest.into_iter().partition(|op| op.action == Action::Trash);
     if !trashed.is_empty() {
-        let heading = text::heading_trash(trashed.len(), plan.trash_bytes());
+        let heading = text::heading_trash(trashed.len(), plan.bytes(&Action::Trash));
         lines.push(Line::from(heading).bold());
         for op in trashed {
             wrapped(&mut lines, &short(&op.path), 2, width, Style::new());
@@ -394,15 +422,24 @@ fn summary(plan: &DraftPlan, app: &App, width: usize) -> Vec<Line<'static>> {
 }
 
 fn results(app: &App, width: usize) -> Vec<Line<'static>> {
-    let done = |o: &Outcome| matches!(o, Outcome::Done { .. });
+    let done = |o: &Outcome| matches!(o, Outcome::Done { .. } | Outcome::Deleted);
     let succeeded = app.results.iter().filter(|r| done(&r.outcome)).count();
     let heading = text::heading_results(succeeded, app.results.len());
     let mut lines = vec![Line::from(heading).bold()];
+    if let Some((before, now)) = app.free_space {
+        wrapped(
+            &mut lines,
+            &text::freed(before, now),
+            0,
+            width,
+            Style::new(),
+        );
+    }
     for r in &app.results {
         let path = text::short_path(&r.path, &app.root, &app.home);
         let (label, why) = text::outcome(&r.outcome);
         let style = match r.outcome {
-            Outcome::Done { .. } => Style::new(),
+            Outcome::Done { .. } | Outcome::Deleted => Style::new(),
             Outcome::Skipped(_) => yellow(),
             Outcome::Failed(_) => Style::new().fg(Color::Red),
         };
@@ -411,8 +448,11 @@ fn results(app: &App, width: usize) -> Vec<Line<'static>> {
             wrapped(&mut lines, &text::safe(why), INDENT, width, style);
         }
     }
-    lines.push(Line::default());
-    wrapped(&mut lines, text::HOW_TO_UNDO, 0, width, Style::new().dim());
+    let can_undo = |r: &OpResult| matches!(r.outcome, Outcome::Done { .. });
+    if app.results.iter().any(can_undo) {
+        lines.push(Line::default());
+        wrapped(&mut lines, text::HOW_TO_UNDO, 0, width, Style::new().dim());
+    }
     lines
 }
 

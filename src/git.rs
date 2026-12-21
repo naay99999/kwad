@@ -47,3 +47,16 @@ pub fn tracked(file: &Path, project: &Path) -> Tracked {
         _ => Tracked::Unknown,
     }
 }
+
+/// Whether git tracks anything inside `folder`.
+pub fn tracks_inside(folder: &Path, project: &Path) -> Tracked {
+    let (Some(dir), Some(name)) = (folder.parent(), folder.file_name().and_then(|n| n.to_str()))
+    else {
+        return Tracked::Unknown;
+    };
+    match git(dir, project, &["ls-files", "--", name]) {
+        Some(out) if out.status.success() && out.stdout.is_empty() => Tracked::No,
+        Some(out) if out.status.success() => Tracked::Yes,
+        _ => Tracked::Unknown,
+    }
+}

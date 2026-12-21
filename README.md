@@ -1,7 +1,7 @@
 # kwad
 
-`kwad` (from the Thai กวาด, "to sweep") helps you clear out files on macOS that have served
-their purpose. It suggests what to do with each file and why, and you decide.
+`kwad` (from the Thai กวาด, "to sweep") frees up disk space on macOS. It sorts what it finds by
+how much it would hurt to lose, says what it checked, and you decide.
 **Nothing changes until you confirm**, and no flag skips that step.
 
 ## Install
@@ -21,11 +21,14 @@ Add `~/.cargo/bin` to your `PATH` if `kwad` is not found.
 ## Use
 
 ```sh
-kwad                  # check ~/Downloads and choose what to do
-kwad ~/workspace      # check another folder
-kwad scan [PATH]      # only print the suggestions as text
-kwad undo             # reverse the latest batch (asks first); repeat to go further back
+kwad                    # free space in your home folder and known caches
+kwad ~/workspace        # free space in one folder
+kwad tidy ~/Downloads   # organise a folder: duplicates, installers, misplaced files
+kwad scan [PATH]        # only print the suggestions as text (--tidy for those of kwad tidy)
+kwad undo               # put back what the latest batch trashed or moved (asks first)
 ```
+
+Before 0.2, `kwad <PATH>` organised a folder. That is now `kwad tidy <PATH>`.
 
 `--exclude <PATH>` leaves out a folder or file, and can be repeated.
 
@@ -45,27 +48,43 @@ for a suggestion appear below them when you move to a file.
 
 The letter keys also work when your keyboard is set to Thai.
 
-## What it looks for
+## Freeing space
+
+| Group | What is in it | What happens |
+|---|---|---|
+| **Free to rebuild** | `node_modules` with a lockfile, cargo build output, `.next`, Python environments with a lockfile | **Deleted permanently** |
+| **Costs something** | The same without a lockfile or git, and caches of Spotify, Dia, Playwright, JetBrains and Whisper | Trash |
+| **You decide** | Folders named `build`, `dist`, `out` or `target`, unknown caches, and media files, from 100 MB | Trash |
+
+- A folder's name is never enough for "Free to rebuild". Git must confirm that it tracks nothing
+  inside, and everything is checked again right before deleting.
+- **`kwad undo` cannot bring back what was deleted permanently.** Press `a` to use the Trash instead.
+- Changes you made by hand inside `node_modules` and the like go too. kwad does not look for them.
+- Folders with files that git tracks, or with a repository of their own, are left out.
+- A cache cannot be selected while its app is running.
+- Sizes are an upper limit, because macOS lets files share space. The results show what was
+  really freed.
+
+## Organising a folder
+
+`kwad tidy <PATH>` never deletes anything permanently. It looks for:
 
 - **Duplicates:** identical files; it suggests trashing the copies. If only the names are alike, it
   suggests a new name. Text and code files in subfolders belong to a set, so it leaves them alone.
 - **Installers & zips:** the app is already installed (matched by name), or everything in the zip is
   already extracted.
-- **node_modules:** has a lockfile, so you can install it again.
 - **Misplaced files:** top-level files whose type has a folder of its own.
-- **Large media:** 100 MB or more, with no suggested action.
 - **Sensitive:** recovery codes, private keys, `prod.env` and so on. It suggests moving them to
   `_Sensitive`, and you cannot trash them through `kwad`. Hidden files (starting with a dot),
   including `.env`, are not checked.
 - **Needs a look:** files from the groups above that have no suggested action, such as a secret
   inside a backup folder.
 
-Inside a project (a folder with `.git`, `package.json` and so on) it only looks for `node_modules`
-and large media, and can only trash them.
+It leaves projects (folders with `.git`, `package.json` and so on) alone.
 
 ## Good to know
 
-- "Trash" moves files to the Trash. **You get the space back after you empty it yourself**, and
+- "Trash" moves items to the Trash. **You get the space back after you empty it yourself**, and
   `kwad undo` cannot restore files after that.
 - The history is in `~/Library/Application Support/kwad/`. It holds file paths, not contents.
 - If undo says it has no permission, give your terminal Full Disk Access in
@@ -78,7 +97,7 @@ and large media, and can only trash them.
 ```
 
 To add a detector, write a module in `src/detect/` that implements `Detector` and add one line to
-`detect::all()`. Detectors only read; all changes to files happen in `exec.rs` and `undo.rs`. User-facing
+`detect::tidy()` or `detect::free()`. Detectors only read; all changes to files happen in `exec.rs` and `undo.rs`. User-facing
 text is in `src/text.rs`.
 
 ### Release

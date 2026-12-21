@@ -1,9 +1,11 @@
+pub mod apps;
 pub mod detect;
 pub mod exec;
 pub mod filetype;
 pub mod fsops;
 pub mod git;
 pub mod journal;
+pub mod measure;
 pub mod model;
 pub mod plan;
 pub mod report;

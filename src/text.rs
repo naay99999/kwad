@@ -8,7 +8,8 @@ use chrono::{DateTime, Local};
 
 use crate::exec::Outcome;
 use crate::filetype::FileType;
-use crate::model::{Action, ActionKind};
+use crate::measure::Contents;
+use crate::model::{Action, ActionKind, Risk};
 use crate::plan::Issue;
 use crate::scan::ScanError;
 
@@ -75,7 +76,66 @@ pub fn misplaced(file_type: FileType) -> String {
     format!("{what} outside its usual folder")
 }
 
-pub const TITLE_NODE_MODULES: &str = "node_modules";
+pub const TITLE_GENERATED: &str = "Generated folders";
+pub const TITLE_CACHES: &str = "Caches";
+
+pub fn risk_title(risk: Risk) -> &'static str {
+    match risk {
+        Risk::Free => "Free to rebuild",
+        Risk::Costly => "Costs something",
+        Risk::Unsure => "You decide",
+    }
+}
+
+pub const NOTHING_TRACKED: &str = "Git tracks nothing inside";
+pub const GIT_UNKNOWN_INSIDE: &str = "Could not check whether git tracks anything inside";
+pub const NO_PACKAGE_LIST: &str =
+    "A Python environment without a lockfile or a list of its packages nearby";
+pub const BUILD_NAME: &str =
+    "Named like build output, but kwad cannot tell whether it can be rebuilt";
+
+pub fn rebuildable(tool: &str, evidence: &str, command: &str) -> String {
+    format!("Looks like {tool} output next to {evidence}, so {command} brings it back")
+}
+
+pub fn no_lockfile(list: &str) -> String {
+    format!("Has {list} but no lockfile, so you may get other versions back")
+}
+
+/// Counts what people tend to make themselves.
+pub fn holds(contents: &Contents) -> Option<String> {
+    let count = |n: u64, one: &str, many: &str| {
+        (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
+    };
+    let found: Vec<_> = [
+        count(contents.videos, "video", "videos"),
+        count(contents.audio, "audio file", "audio files"),
+        count(contents.images, "image", "images"),
+        count(contents.documents, "document", "documents"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!found.is_empty()).then(|| format!("Contains {}", found.join(", ")))
+}
+
+pub fn known_cache(name: &str) -> String {
+    format!("{name} cache")
+}
+
+pub const UNKNOWN_CACHE: &str = "In a cache folder, but kwad does not know what it is";
+pub const COST_SPOTIFY: &str =
+    "Spotify downloads music again, possibly including what you saved for offline use";
+pub const COST_BROWSER: &str = "Websites load more slowly at first";
+pub const COST_PLAYWRIGHT: &str = "Brought back by playwright install, which downloads browsers";
+pub const COST_JETBRAINS: &str = "The IDE indexes your projects again";
+pub const COST_WHISPER: &str = "Models have to be downloaded again";
+pub const APP_RUNNING: &str = "The app that uses this is running. Quit it, then run kwad again";
+pub const OWNER_UNKNOWN: &str = "kwad does not know which app uses this, so quit it yourself first";
+
+pub fn leftover(from: &str) -> String {
+    format!("What is left of {from}, which kwad was deleting when it stopped")
+}
 
 pub fn reinstallable(lockfile: &str, command: &str) -> String {
     format!("Has {lockfile}, so {command} brings it back")
@@ -151,6 +211,7 @@ pub fn home_path(path: &Path, home: &Path) -> String {
 pub fn action_label(action: Option<&Action>, root: &Path, home: &Path) -> String {
     match action {
         None => NO_ACTION.into(),
+        Some(Action::Delete) => "Delete permanently".into(),
         Some(Action::Trash) => "Trash".into(),
         Some(Action::Move { to_dir }) => format!("Move → {}/", short_path(to_dir, root, home)),
         Some(Action::Rename { new_name }) => format!("Rename → {}", safe(new_name)),
@@ -219,6 +280,13 @@ pub fn cannot_change(e: &io::Error) -> String {
     }
 }
 
+pub fn partly_deleted(parked: &Path, e: &io::Error) -> String {
+    format!(
+        "Could not delete all of it: {e}. The rest is at {}; run kwad again to retry",
+        parked.to_string_lossy()
+    )
+}
+
 pub const GONE_FROM_TRASH: &str = "No longer in the Trash (it may have been emptied)";
 pub const NO_LONGER_THERE: &str = "No longer where kwad moved it";
 pub const CHANGED_SINCE_MOVED: &str = "It changed since then, so kwad leaves it where it is";
@@ -252,6 +320,7 @@ pub fn cannot_restore(e: &io::Error) -> String {
 pub fn action_verb(kind: Option<ActionKind>) -> &'static str {
     match kind {
         None => NO_ACTION,
+        Some(ActionKind::Delete) => "Delete",
         Some(ActionKind::Trash) => "Trash",
         Some(ActionKind::Move) => "Move",
         Some(ActionKind::Rename) => "Rename",
@@ -262,6 +331,15 @@ pub fn selection(count: usize, bytes: u64) -> String {
     format!("{count} selected · {}", human_size(bytes))
 }
 
+pub fn free_space(bytes: u64) -> String {
+    format!("{} free", human_size(bytes))
+}
+
+pub fn freed(before: u64, after: u64) -> String {
+    format!("Free space: {} → {}", human_size(before), human_size(after))
+}
+
+pub const OTHER_COMMANDS: &str = " more: kwad tidy <PATH> · kwad undo ";
 pub const KEYS_GROUPS: &str = " ↑↓ group · → files · space select group · enter review · q quit";
 pub const KEYS_FILES: &str =
     " ↑↓ file · ← groups · space select · g whole group · a change action · enter review · q quit";
@@ -273,6 +351,7 @@ pub const KEYS_BLOCKED: &str = " cannot confirm yet · ↑↓ scroll · esc back
 pub const KEYS_RESULTS: &str = " ↑↓ scroll · q quit";
 pub const KEYS_UNDO: &str = " y confirm and undo · ↑↓ scroll · esc cancel";
 
+pub const NOT_NOW: &str = " Cannot select this now. The reason is shown above";
 pub const KEEP_ONE: &str = " At least one copy has to stay";
 pub const NOTHING_SELECTED: &str = " Nothing selected yet. Press space to select";
 pub const NO_SUGGESTION: &str = " No suggested action here. Press → and choose for each file";
@@ -292,6 +371,24 @@ pub fn heading_trash(count: usize, bytes: u64) -> String {
     format!("Move {} to the Trash ({})", items(count), human_size(bytes))
 }
 
+pub fn heading_delete(count: usize, bytes: u64) -> String {
+    format!(
+        "Delete {} permanently, up to {}. This cannot be undone",
+        items(count),
+        human_size(bytes)
+    )
+}
+
+pub const LOSES_EDITS: &str =
+    "Anything you changed or added inside these folders goes too; kwad does not check for that";
+
+pub fn deleted_for_good(count: usize) -> String {
+    format!(
+        "{} of this batch cannot be restored: kwad deleted permanently",
+        items(count)
+    )
+}
+
 pub fn heading_moves(count: usize) -> String {
     format!("Move or rename {}", items(count))
 }
@@ -309,6 +406,7 @@ pub fn undo_heading(started_ms: i64) -> String {
 pub fn outcome(outcome: &Outcome) -> (&'static str, Option<&str>) {
     match outcome {
         Outcome::Done { .. } => ("Done", None),
+        Outcome::Deleted => ("Deleted", None),
         Outcome::Skipped(why) => ("Skipped", Some(why)),
         Outcome::Failed(why) => ("Failed", Some(why)),
     }

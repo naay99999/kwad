@@ -7,7 +7,7 @@ use crate::model::Proposal;
 use crate::scan::Scan;
 use crate::text;
 
-/// `titles` maps detector ids to headings, in display order.
+/// `titles` maps group ids to headings, in display order.
 pub fn render(
     scan: &Scan,
     home: &Path,
@@ -16,7 +16,7 @@ pub fn render(
 ) -> String {
     let mut out = String::new();
     for (id, title) in titles {
-        let mut rows = proposals.iter().filter(|p| p.detector == *id).peekable();
+        let mut rows = proposals.iter().filter(|p| p.group() == *id).peekable();
         if rows.peek().is_none() {
             continue;
         }

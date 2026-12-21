@@ -1,8 +1,8 @@
 [package]
 name = "kwad"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "Review and clear out files, one approved change at a time"
+description = "Free up disk space on macOS, sorted by risk, one approved change at a time"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/naay99999/kwad"

@@ -1,14 +1,17 @@
 //! Detectors look at a scan and propose changes. They only ever read.
 //!
-//! To add one: write a module with a [`Detector`] and add it to [`all`].
+//! To add one: write a module with a [`Detector`] and add it to [`tidy`] or [`free`].
 
+pub mod caches;
 pub mod duplicates;
+pub mod generated;
 pub mod installers;
 pub mod large_media;
+pub mod leftovers;
 pub mod misplaced;
-pub mod node_modules;
 pub mod sensitive;
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -20,6 +23,8 @@ pub struct Env {
     pub home: PathBuf,
     pub app_dirs: Vec<PathBuf>,
     pub now: SystemTime,
+    /// Bundle IDs of the apps that are running.
+    pub running: HashSet<String>,
 }
 
 pub struct Ctx<'a> {
@@ -40,18 +45,39 @@ pub trait Detector {
     fn detect(&self, ctx: &Ctx) -> Findings;
 }
 
-/// Ordered by priority, which is also the order on screen.
-pub fn all() -> Vec<Box<dyn Detector>> {
+/// For organising a folder. Ordered by priority, which is also the order on screen.
+pub fn tidy() -> Vec<Box<dyn Detector>> {
     vec![
         Box::new(sensitive::Sensitive),
         Box::new(duplicates::Duplicates),
         Box::new(installers::Installers),
         Box::new(misplaced::Misplaced),
-        Box::new(node_modules::NodeModules),
-        Box::new(large_media::LargeMedia {
-            min_bytes: large_media::MIN_BYTES,
-        }),
     ]
+}
+
+/// For freeing space. Every row of these detectors has a risk.
+pub fn free() -> Vec<Box<dyn Detector>> {
+    let min_bytes = large_media::MIN_BYTES;
+    vec![
+        Box::new(sensitive::Guard),
+        Box::new(generated::Generated { min_bytes }),
+        Box::new(caches::Caches { min_bytes }),
+        Box::new(large_media::LargeMedia { min_bytes }),
+    ]
+}
+
+/// Smaller items free nothing worth a decision. Monorepos have many of them.
+pub const MIN_WORTHWHILE: u64 = 1_000_000;
+
+/// Runs the detectors for freeing space: safest first, then largest first.
+pub fn free_space(ctx: &Ctx) -> Vec<Proposal> {
+    let mut rows = run(&free(), ctx);
+    // Nothing can be done here about items that may not be trashed, except for
+    // caches, where the user can quit the app.
+    rows.retain(|p| p.size >= MIN_WORTHWHILE);
+    rows.retain(|p| !p.allowed.is_empty() || !p.owners.is_empty());
+    rows.sort_by_key(|p| (p.risk, Reverse(p.size)));
+    rows
 }
 
 /// Runs the detectors and merges their findings into one row per item: the first

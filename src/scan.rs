@@ -9,6 +9,8 @@ use std::time::SystemTime;
 
 use objc2_foundation::{NSNumber, NSURL, NSURLIsPackageKey};
 
+use crate::fsops::PARKED_PREFIX;
+use crate::measure::{self, Contents};
 use crate::model::FileStamp;
 
 const PROJECT_MARKERS: [&str; 14] = [
@@ -74,6 +76,8 @@ pub enum EntryKind {
     /// A folder macOS shows as one item, such as an app.
     Bundle,
     NodeModules,
+    /// Build output or a virtual environment, by its name.
+    Generated,
 }
 
 #[derive(Clone, Debug)]
@@ -89,6 +93,8 @@ pub struct Entry {
     /// The outermost project folder containing this item.
     pub project: Option<PathBuf>,
     pub dataless: bool,
+    /// For generated folders, when all of it could be checked.
+    pub contents: Option<Contents>,
 }
 
 #[derive(Debug)]
@@ -96,11 +102,14 @@ pub struct Scan {
     pub root: PathBuf,
     pub entries: Vec<Entry>,
     pub unreadable: usize,
+    pub excludes: Vec<PathBuf>,
 }
 
 pub struct ScanOptions {
     pub home: PathBuf,
     pub excludes: Vec<PathBuf>,
+    /// Treat generated folders as one item and measure them, to free space.
+    pub generated: bool,
 }
 
 #[derive(Debug)]
@@ -138,13 +147,14 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &dyn Fn(usize)) -> Result
     // Without this, a root we may not read would look like an empty one.
     fs::read_dir(&root).map_err(ScanError::Io)?;
 
-    let mut skip: Vec<PathBuf> = opts.excludes.iter().map(|p| canonical(p)).collect();
-    skip.push(library);
+    let excludes: Vec<PathBuf> = opts.excludes.iter().map(|p| canonical(p)).collect();
+    let skip = [excludes.clone(), vec![library]].concat();
 
     let mut result = Scan {
         root: root.clone(),
         entries: Vec::new(),
         unreadable: 0,
+        excludes,
     };
     let mut pending = vec![Pending {
         project: enclosing_project(&root, &home),
@@ -161,6 +171,9 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &dyn Fn(usize)) -> Result
                 continue;
             }
             let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if name.starts_with(PARKED_PREFIX) {
+                continue;
+            }
             let is_hidden = name.starts_with('.');
             let dataless = is_dataless(&meta);
             let kind = if meta.is_file() {
@@ -169,6 +182,8 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &dyn Fn(usize)) -> Result
                 continue;
             } else if name == "node_modules" {
                 EntryKind::NodeModules
+            } else if opts.generated && is_generated(&path, &name, dir.project.is_some()) {
+                EntryKind::Generated
             } else if is_bundle(&path) {
                 EntryKind::Bundle
             } else {
@@ -184,11 +199,18 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &dyn Fn(usize)) -> Result
                 }
                 continue;
             };
-            if (is_hidden || dir.hidden) && kind != EntryKind::NodeModules {
+            let is_generated = matches!(kind, EntryKind::NodeModules | EntryKind::Generated);
+            if (is_hidden || dir.hidden) && !is_generated {
                 continue;
             }
-            let size = match kind {
-                EntryKind::File => meta.len(),
+            let contents = (opts.generated && is_generated && !dataless)
+                .then(|| measure::contents(&path))
+                .flatten();
+            let size = match (kind, &contents) {
+                (_, Some(contents)) => contents.bytes,
+                (EntryKind::File, _) => meta.len(),
+                // Nothing to free in here, so do not spend time on it.
+                _ if opts.generated => 0,
                 _ => total_size(&path),
             };
             result.entries.push(Entry {
@@ -200,6 +222,7 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &dyn Fn(usize)) -> Result
                 depth: dir.depth + 1,
                 project: dir.project.clone(),
                 dataless,
+                contents,
             });
             progress(result.entries.len());
         }
@@ -221,6 +244,15 @@ fn read_children(dir: &Path, unreadable: &mut usize) -> Option<Vec<(PathBuf, Met
         }
     }
     Some(children)
+}
+
+/// Only a first guess, which the detector checks against evidence.
+fn is_generated(path: &Path, name: &str, in_project: bool) -> bool {
+    match name {
+        ".venv" | "venv" => path.join("pyvenv.cfg").is_file(),
+        "target" | ".next" | "build" | "dist" | "out" => in_project,
+        _ => false,
+    }
 }
 
 /// Whether Finder shows this folder as a single file.

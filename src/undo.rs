@@ -40,11 +40,17 @@ pub struct UndoPlan {
     /// Last change first.
     items: Vec<UndoItem>,
     created_dirs: Vec<PathBuf>,
+    deleted: usize,
 }
 
 impl UndoPlan {
     pub fn items(&self) -> &[UndoItem] {
         &self.items
+    }
+
+    /// How many items the batch deleted for good.
+    pub fn deleted(&self) -> usize {
+        self.deleted
     }
 
     pub fn root(&self) -> &Path {
@@ -59,17 +65,8 @@ impl UndoPlan {
 /// The newest batch with something to restore right now. Batches that are blocked
 /// come last, so that they neither hide older ones nor get forgotten.
 pub fn latest(journal_dir: &Path, trash_dir: &Path) -> io::Result<Option<UndoPlan>> {
-    let listing = match fs::read_dir(journal_dir) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        listing => listing?,
-    };
-    let mut files = listing
-        .map(|e| e.map(|e| e.path()))
-        .collect::<io::Result<Vec<_>>>()?;
-    files.retain(|f| f.extension().is_some_and(|e| e == "jsonl"));
-    files.sort();
     let mut blocked = None;
-    for file in files.into_iter().rev() {
+    for file in journal::batches(journal_dir)?.into_iter().rev() {
         let records = journal::read(&file)?;
         if records.contains(&Record::BatchUndone) {
             continue;
@@ -101,6 +98,7 @@ fn plan(file: PathBuf, records: Vec<Record>, trash_dir: &Path) -> UndoPlan {
         started_ms: 0,
         items: vec![],
         created_dirs: vec![],
+        deleted: 0,
     };
     let mut changes: BTreeMap<usize, Change> = BTreeMap::new();
     for record in records {
@@ -134,7 +132,9 @@ fn plan(file: PathBuf, records: Vec<Record>, trash_dir: &Path) -> UndoPlan {
             Record::Skipped { seq, .. } | Record::Failed { seq, .. } | Record::Undone { seq } => {
                 changes.remove(&seq);
             }
-            Record::BatchUndone => {}
+            Record::Deleted { .. } => plan.deleted += 1,
+            // Nothing to restore: it is gone, or kwad offers to finish the job.
+            Record::DeleteIntent { .. } | Record::BatchUndone => {}
         }
     }
 

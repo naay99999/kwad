@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use crate::measure::Contents;
 use crate::scan::Entry;
 
 /// Identifies one version of one item, to notice changes since the scan.
@@ -36,6 +37,7 @@ impl FileStamp {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ActionKind {
+    Delete,
     Trash,
     Move,
     Rename,
@@ -43,19 +45,60 @@ pub enum ActionKind {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Action {
+    /// For good, not to the trash. Only possible with a [`Proof`].
+    Delete,
     Trash,
-    Move { to_dir: PathBuf },
-    Rename { new_name: String },
+    Move {
+        to_dir: PathBuf,
+    },
+    Rename {
+        new_name: String,
+    },
 }
 
 impl Action {
     pub fn kind(&self) -> ActionKind {
         match self {
+            Action::Delete => ActionKind::Delete,
             Action::Trash => ActionKind::Trash,
             Action::Move { .. } => ActionKind::Move,
             Action::Rename { .. } => ActionKind::Rename,
         }
     }
+}
+
+/// How much it would hurt to lose an item, from least to most.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Risk {
+    /// A command brings it back at no cost.
+    Free,
+    /// It can come back, but costs a download or some setup.
+    Costly,
+    /// kwad cannot tell.
+    Unsure,
+}
+
+impl Risk {
+    pub const ALL: [Risk; 3] = [Risk::Free, Risk::Costly, Risk::Unsure];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Risk::Free => "free",
+            Risk::Costly => "costly",
+            Risk::Unsure => "unsure",
+        }
+    }
+}
+
+/// Why an item may be deleted for good. Checked again right before deleting.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Proof {
+    /// Where git must confirm that it tracks nothing inside the item. `None` for
+    /// what is left of an earlier deletion, which passed that check back then.
+    pub project: Option<PathBuf>,
+    /// Files that have to exist, such as the lockfile.
+    pub evidence: Vec<PathBuf>,
+    pub contents: Contents,
 }
 
 /// One row for the user to decide on. Proposals never change files themselves.
@@ -75,9 +118,19 @@ pub struct Proposal {
     pub keep_one_of: Option<u64>,
     /// What the reasons rely on; trashing it in the same batch deserves a warning.
     pub evidence: Vec<PathBuf>,
+    /// Set when freeing space, where rows are grouped by risk.
+    pub risk: Option<Risk>,
+    pub proof: Option<Proof>,
+    /// Apps that must not be running, as in [`crate::apps::any_running`].
+    pub owners: Vec<String>,
 }
 
 impl Proposal {
+    /// The id of the group that this row belongs to on screen.
+    pub fn group(&self) -> &'static str {
+        self.risk.map_or(self.detector, Risk::id)
+    }
+
     /// Items inside projects may only be trashed: moving them would break paths.
     pub fn new(e: &Entry, detector: &'static str, reason: String) -> Self {
         let allowed = match e.project {
@@ -96,6 +149,9 @@ impl Proposal {
             allowed,
             keep_one_of: None,
             evidence: vec![],
+            risk: None,
+            proof: None,
+            owners: vec![],
         }
     }
 }

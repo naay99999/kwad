@@ -28,7 +28,7 @@ fn scan_choose_confirm_undo() {
     f.file("Downloads/b (1).txt", "two!");
     let before = contents(&f);
 
-    let detectors = detect::all();
+    let detectors = detect::tidy();
     let (scan, env) = (f.scan(), f.env());
     let ctx = Ctx {
         scan: &scan,

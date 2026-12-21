@@ -156,5 +156,5 @@ fn trash_bytes_counts_only_trash() {
     let p = f.all_files();
     assert_eq!(find(&p, "a").size, 3);
     let d = draft(&f.root(), &p, &[(0, Action::Trash), (1, rename("c"))]);
-    assert_eq!(d.trash_bytes(), 3);
+    assert_eq!(d.bytes(&Action::Trash), 3);
 }

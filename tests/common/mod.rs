@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
+use kwad::detect::generated::Generated;
 use kwad::detect::{self, Ctx, Detector, Env};
 use kwad::fsops::{Trash, rename_excl};
 use kwad::model::{Action, Proposal};
@@ -84,6 +86,7 @@ impl Fixture {
         ScanOptions {
             home: self.home.clone(),
             excludes: vec![],
+            generated: false,
         }
     }
 
@@ -95,11 +98,38 @@ impl Fixture {
         scan(root, &self.options(), &|_| {}).unwrap()
     }
 
+    /// Scans the whole home folder, the way freeing space does.
+    pub fn scan_generated(&self) -> Scan {
+        let options = ScanOptions {
+            generated: true,
+            ..self.options()
+        };
+        scan(&self.home, &options, &|_| {}).unwrap()
+    }
+
+    pub fn free_rows(&self, detector: impl Detector + 'static, env: &Env) -> Vec<Proposal> {
+        let scan = self.scan_generated();
+        detect::run(&[Box::new(detector)], &Ctx { scan: &scan, env })
+    }
+
+    /// Generated folders of any size.
+    pub fn generated(&self) -> Vec<Proposal> {
+        self.free_rows(Generated { min_bytes: 1 }, &self.env())
+    }
+
+    /// Makes `dir` a repository that ignores generated folders.
+    pub fn repo(&self, dir: &str) {
+        let ignored = "node_modules\ntarget\n.next\n.venv\nbuild\ndist\nout\n";
+        self.file(&format!("{dir}/.gitignore"), ignored);
+        git(&self.home.join(dir), &["init", "-q"]);
+    }
+
     pub fn env(&self) -> Env {
         Env {
             home: self.home.clone(),
             app_dirs: vec![self.home.join("Applications")],
             now: SystemTime::now(),
+            running: Default::default(),
         }
     }
 
@@ -118,6 +148,17 @@ impl Fixture {
             },
         )
     }
+}
+
+pub fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
 }
 
 pub fn set_mtime(path: &Path, time: SystemTime) {

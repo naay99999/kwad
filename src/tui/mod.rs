@@ -13,6 +13,7 @@ pub use app::{App, Event, Screen};
 pub use view::draw;
 
 use crate::exec::OpResult;
+use crate::fsops;
 use crate::plan::{ConfirmedPlan, UserConfirmation};
 use crate::text;
 use crate::undo::UndoPlan;
@@ -47,6 +48,9 @@ pub fn run(
                 Event::Execute(plan) => {
                     terminal.draw(|f| view::draw_notice(f, text::WORKING))?;
                     app.show_results(execute(plan)?);
+                    if let Some(bytes) = fsops::free_space(app.root()) {
+                        app.update_free_space(bytes);
+                    }
                 }
             }
         }

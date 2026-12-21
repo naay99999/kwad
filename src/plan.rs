@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::model::{Action, FileStamp, Proposal};
+use crate::model::{Action, FileStamp, Proof, Proposal};
 use crate::text;
 
 #[derive(Clone, Debug)]
@@ -17,10 +17,13 @@ pub struct PlannedOp {
     pub stamp: FileStamp,
     pub size: u64,
     pub action: Action,
-    /// The new path; `None` when trashing.
+    /// The new path; `None` when trashing or deleting.
     pub target: Option<PathBuf>,
     /// For a copy being trashed: the identical files that stay.
     pub survivors: Vec<(PathBuf, FileStamp)>,
+    /// Always there when deleting for good.
+    pub proof: Option<Proof>,
+    pub owners: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -81,9 +84,9 @@ impl DraftPlan {
         &self.warnings
     }
 
-    pub fn trash_bytes(&self) -> u64 {
-        let trashed = self.ops.iter().filter(|op| op.action == Action::Trash);
-        trashed.map(|op| op.size).sum()
+    pub fn bytes(&self, action: &Action) -> u64 {
+        let ops = self.ops.iter().filter(|op| op.action == *action);
+        ops.map(|op| op.size).sum()
     }
 
     /// Gives the draft back if it has issues or nothing to do.
@@ -113,7 +116,8 @@ pub fn draft(root: &Path, proposals: &[Proposal], choices: &[(usize, Action)]) -
     let mut targets = HashSet::new();
     for (i, action) in choices {
         let p = &proposals[*i];
-        if !p.allowed.contains(&action.kind()) {
+        let unproven = *action == Action::Delete && p.proof.is_none();
+        if !p.allowed.contains(&action.kind()) || unproven {
             plan.issues.push(Issue::NotAllowed(p.path.clone()));
             continue;
         }
@@ -147,6 +151,8 @@ pub fn draft(root: &Path, proposals: &[Proposal], choices: &[(usize, Action)]) -
             action: action.clone(),
             target,
             survivors: vec![],
+            proof: p.proof.clone(),
+            owners: p.owners.clone(),
         });
     }
 
@@ -159,7 +165,7 @@ pub fn draft(root: &Path, proposals: &[Proposal], choices: &[(usize, Action)]) -
 fn target(root: &Path, p: &Proposal, action: &Action) -> Result<Option<PathBuf>, Issue> {
     let invalid = || Issue::InvalidName(p.path.clone());
     match action {
-        Action::Trash => Ok(None),
+        Action::Delete | Action::Trash => Ok(None),
         Action::Rename { new_name } => {
             if matches!(new_name.as_str(), "" | "." | "..") || new_name.contains(['/', '\0']) {
                 return Err(invalid());
