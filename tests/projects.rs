@@ -3,7 +3,6 @@ mod common;
 use common::{Fixture, days_ago, file_names, find, git, set_mtime};
 use kwad::detect::generated::Generated;
 use kwad::detect::large_media::LargeMedia;
-use kwad::detect::{self, Ctx};
 use kwad::model::{Action, ActionKind, Proposal, Risk};
 
 const RECENT: &str = "This project was active in the last 14 days";
@@ -224,12 +223,7 @@ fn freeing_space_never_offers_secrets() {
         let file = std::fs::File::create(f.root().join(name)).unwrap();
         file.set_len(200_000_000).unwrap(); // takes no space on disk
     }
-    let (scan, env) = (f.scan_generated(), f.env());
-    let rows = detect::free_space(&Ctx {
-        scan: &scan,
-        env: &env,
-    });
-    assert_eq!(file_names(&rows), ["holiday.png"]);
+    assert_eq!(file_names(&f.space()), ["holiday.png"]);
 }
 
 #[test]

@@ -35,6 +35,7 @@ impl Detector for LargeMedia {
                 continue;
             }
             let mut p = Proposal::new(e, self.id(), text::large_media(e.size, e.modified));
+            p.kind = text::media_kind(filetype::of(&e.path)).into();
             p.risk = Some(Risk::Unsure);
             p.allowed = vec![ActionKind::Trash];
             if let Some(project) = &e.project {

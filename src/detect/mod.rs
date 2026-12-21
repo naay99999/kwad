@@ -1,6 +1,7 @@
 //! Detectors look at a scan and propose changes. They only ever read.
 //!
-//! To add one: write a module with a [`Detector`] and add it to [`tidy`] or [`free`].
+//! To add one: write a module with a [`Detector`] and add it to [`tidy`],
+//! or to [`space::find`] when it is about freeing space.
 
 pub mod caches;
 pub mod duplicates;
@@ -10,8 +11,8 @@ pub mod large_media;
 pub mod leftovers;
 pub mod misplaced;
 pub mod sensitive;
+pub mod space;
 
-use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -53,31 +54,6 @@ pub fn tidy() -> Vec<Box<dyn Detector>> {
         Box::new(installers::Installers),
         Box::new(misplaced::Misplaced),
     ]
-}
-
-/// For freeing space. Every row of these detectors has a risk.
-pub fn free() -> Vec<Box<dyn Detector>> {
-    let min_bytes = large_media::MIN_BYTES;
-    vec![
-        Box::new(sensitive::Guard),
-        Box::new(generated::Generated { min_bytes }),
-        Box::new(caches::Caches { min_bytes }),
-        Box::new(large_media::LargeMedia { min_bytes }),
-    ]
-}
-
-/// Smaller items free nothing worth a decision. Monorepos have many of them.
-pub const MIN_WORTHWHILE: u64 = 1_000_000;
-
-/// Runs the detectors for freeing space: safest first, then largest first.
-pub fn free_space(ctx: &Ctx) -> Vec<Proposal> {
-    let mut rows = run(&free(), ctx);
-    // Nothing can be done here about items that may not be trashed, except for
-    // caches, where the user can quit the app.
-    rows.retain(|p| p.size >= MIN_WORTHWHILE);
-    rows.retain(|p| !p.allowed.is_empty() || !p.owners.is_empty());
-    rows.sort_by_key(|p| (p.risk, Reverse(p.size)));
-    rows
 }
 
 /// Runs the detectors and merges their findings into one row per item: the first

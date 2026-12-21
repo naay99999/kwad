@@ -34,9 +34,7 @@ fn run(f: &Fixture, plan: ConfirmedPlan) -> Vec<OpResult> {
 }
 
 fn parked(f: &Fixture) -> Vec<Proposal> {
-    let mut rows = vec![];
-    leftovers::add(&mut rows, &f.scan_generated(), &f.journal(), f.home()).unwrap();
-    rows
+    leftovers::find(f.home(), &[], &f.journal(), f.home()).unwrap()
 }
 
 #[test]

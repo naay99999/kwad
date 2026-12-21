@@ -2,11 +2,12 @@
 //! an app may keep something in its cache that it cannot get back.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use super::{Ctx, Detector, Findings, sensitive};
+use super::{Ctx, Detector, Env, Findings, sensitive};
 use crate::apps;
-use crate::measure;
+use crate::measure::{self, Contents};
 use crate::model::{Action, ActionKind, FileStamp, Proposal, Risk};
 use crate::scan::{Entry, EntryKind};
 use crate::text;
@@ -68,28 +69,49 @@ impl Detector for Caches {
     }
 
     fn detect(&self, ctx: &Ctx) -> Findings {
-        let mut findings = Findings::default();
-        if ctx.scan.root != ctx.env.home {
-            return findings;
+        let found = Mutex::new(Vec::new());
+        self.each(&ctx.scan.root, &ctx.scan.excludes, ctx.env, &|p| {
+            found.lock().unwrap().push(p);
+        });
+        let mut proposals = found.into_inner().unwrap();
+        proposals.sort_by(|a, b| a.path.cmp(&b.path));
+        Findings {
+            proposals,
+            forbids: vec![],
         }
-        for folder in FOLDERS {
-            let folder = ctx.env.home.join(folder);
-            let excluded = |path: &Path| ctx.scan.excludes.iter().any(|x| path.starts_with(x));
-            for child in fs::read_dir(folder).into_iter().flatten().flatten() {
-                let path = child.path();
-                if !excluded(&path) {
-                    findings.proposals.extend(self.proposal(&path, ctx));
-                }
-            }
-        }
-        findings
     }
 }
 
 impl Caches {
-    fn proposal(&self, path: &Path, ctx: &Ctx) -> Option<Proposal> {
+    /// Calls `emit` with each finding as soon as it is measured, from any thread.
+    /// Does not need a scan, because caches are always in the same places.
+    pub fn each(
+        &self,
+        root: &Path,
+        excludes: &[PathBuf],
+        env: &Env,
+        emit: &(dyn Fn(Proposal) + Sync),
+    ) {
+        if root != env.home {
+            return;
+        }
+        let children = FOLDERS.iter().flat_map(|folder| {
+            let children = fs::read_dir(env.home.join(folder));
+            children.into_iter().flatten().flatten()
+        });
+        let is_dir = |e: &fs::DirEntry| e.file_type().is_ok_and(|t| t.is_dir());
+        let mut folders: Vec<PathBuf> = children.filter(is_dir).map(|e| e.path()).collect();
+        folders.retain(|path| !excludes.iter().any(|x| path.starts_with(x)));
+        measure::each(&folders, &|i, contents| {
+            let proposal = contents.and_then(|c| self.proposal(&folders[i], &c, env));
+            if let Some(p) = proposal {
+                emit(p);
+            }
+        });
+    }
+
+    fn proposal(&self, path: &Path, contents: &Contents, env: &Env) -> Option<Proposal> {
         let meta = fs::symlink_metadata(path).ok().filter(|m| m.is_dir())?;
-        let contents = measure::contents(path)?;
         if contents.bytes < self.min_bytes || contents.has_git {
             return None;
         }
@@ -102,10 +124,10 @@ impl Caches {
             depth: 1,
             project: None,
             dataless: false,
-            contents: None,
         };
-        let relative = path.strip_prefix(&ctx.env.home).ok()?;
+        let relative = path.strip_prefix(&env.home).ok()?;
         let known = KNOWN.iter().find(|k| relative == Path::new(k.path));
+        let name = path.file_name()?.to_string_lossy();
         let mut p = match known {
             Some(known) => {
                 let mut p = Proposal::new(&entry, self.id(), text::known_cache(known.name));
@@ -120,19 +142,20 @@ impl Caches {
                     return None;
                 }
                 let mut p = Proposal::new(&entry, self.id(), text::UNKNOWN_CACHE.into());
-                p.reasons.extend(text::holds(&contents));
+                p.reasons.extend(text::holds(contents));
                 p.risk = Some(Risk::Unsure);
-                let name = path.file_name()?.to_string_lossy();
                 if name.matches('.').count() >= 2 {
-                    p.owners.push(name.into_owned());
+                    p.owners.push(name.to_string());
                 } else {
                     p.warnings.push(text::OWNER_UNKNOWN.into());
                 }
                 p
             }
         };
+        p.name = known.map_or(name.into_owned(), |k| k.name.into());
+        p.kind = text::KIND_CACHE.into();
         p.allowed = vec![ActionKind::Trash];
-        if apps::any_running(&p.owners, &ctx.env.running) {
+        if apps::any_running(&p.owners, &env.running) {
             p.allowed.clear();
             p.suggested = None;
             p.warnings.push(text::APP_RUNNING.into());

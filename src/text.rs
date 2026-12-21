@@ -87,6 +87,54 @@ pub fn risk_title(risk: Risk) -> &'static str {
     }
 }
 
+pub const KIND_CACHE: &str = "cache";
+pub const KIND_LEFTOVER: &str = "unfinished deletion";
+
+pub const KIND_CARGO: &str = "cargo build";
+
+pub fn media_kind(file_type: FileType) -> &'static str {
+    match file_type {
+        FileType::Video => "video",
+        FileType::Audio => "audio",
+        _ => "image",
+    }
+}
+
+/// Next to the title of a group.
+pub fn risk_note(risk: Risk) -> &'static str {
+    match risk {
+        Risk::Free => "deleted permanently",
+        Risk::Costly => "goes to the Trash",
+        Risk::Unsure => "goes to the Trash, choose one by one",
+    }
+}
+
+pub fn risk_help(risk: Risk) -> &'static str {
+    match risk {
+        Risk::Free => {
+            "One command brings these back. They are deleted permanently, so the space is free at once"
+        }
+        Risk::Costly => {
+            "You can get these back, but it takes a download or some setup. You get the space after you empty the Trash"
+        }
+        Risk::Unsure => {
+            "kwad cannot tell whether you still need these. Look before you select them"
+        }
+    }
+}
+
+pub const NOTE_RUNNING: &str = "app is running ";
+pub const NOTE_TRASH: &str = "to the Trash ";
+pub const NOTE_RECENT: &str = "used recently ";
+
+pub fn is_recent(warning: &str) -> bool {
+    warning.starts_with("This project was active")
+}
+
+pub fn open_to_see(count: usize) -> String {
+    format!("Press → to see and choose among {}", items(count))
+}
+
 pub const NOTHING_TRACKED: &str = "Git tracks nothing inside";
 pub const GIT_UNKNOWN_INSIDE: &str = "Could not check whether git tracks anything inside";
 pub const NO_PACKAGE_LIST: &str =
@@ -339,7 +387,43 @@ pub fn freed(before: u64, after: u64) -> String {
     format!("Free space: {} → {}", human_size(before), human_size(after))
 }
 
-pub const OTHER_COMMANDS: &str = " more: kwad tidy <PATH> · kwad undo ";
+/// As much as possible, because files can share space.
+pub fn up_to(bytes: u64) -> String {
+    format!("up to {}", human_size(bytes))
+}
+
+pub fn after_trash(bytes: u64) -> String {
+    format!(" + {} in the Trash", human_size(bytes))
+}
+
+pub fn scanning_files(files: usize) -> String {
+    format!(" Scanning… {files} files so far. You can already look around")
+}
+
+pub const KEYS_FREE: &str =
+    " ↑↓ move · space select · → open · ← close · enter review · ? help · q quit";
+pub const KEYS_HELP: &str = " ↑↓ scroll · esc back · q quit";
+pub const HELP_KEYS: &[(&str, &str)] = &[
+    ("↑ ↓", "Move"),
+    ("space", "Select or clear, on a title everything below it"),
+    ("→ ←", "Open or close a group or project"),
+    ("a", "Switch between deleting permanently and the Trash"),
+    ("enter", "Review what you selected. Nothing changes yet"),
+    ("y", "Confirm, only on the review screen"),
+    ("q", "Quit"),
+    ("", ""),
+    (
+        "kwad tidy <PATH>",
+        "Organise a folder: duplicates, installers, misplaced files",
+    ),
+    (
+        "kwad undo",
+        "Put back what the latest batch moved to the Trash",
+    ),
+];
+pub const STILL_SCANNING: &str = " Still scanning. You can review as soon as it is done";
+pub const ONE_BY_ONE: &str = " Choose these one by one";
+pub const ONLY_TRASH: &str = " This can only go to the Trash";
 pub const KEYS_GROUPS: &str = " ↑↓ group · → files · space select group · enter review · q quit";
 pub const KEYS_FILES: &str =
     " ↑↓ file · ← groups · space select · g whole group · a change action · enter review · q quit";
@@ -351,7 +435,7 @@ pub const KEYS_BLOCKED: &str = " cannot confirm yet · ↑↓ scroll · esc back
 pub const KEYS_RESULTS: &str = " ↑↓ scroll · q quit";
 pub const KEYS_UNDO: &str = " y confirm and undo · ↑↓ scroll · esc cancel";
 
-pub const NOT_NOW: &str = " Cannot select this now. The reason is shown above";
+pub const NOT_NOW: &str = " Cannot select this now. The reason is shown above the keys";
 pub const KEEP_ONE: &str = " At least one copy has to stay";
 pub const NOTHING_SELECTED: &str = " Nothing selected yet. Press space to select";
 pub const NO_SUGGESTION: &str = " No suggested action here. Press → and choose for each file";

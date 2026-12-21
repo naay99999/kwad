@@ -1,36 +1,28 @@
 //! Folders that kwad was deleting when it got interrupted. Only what the journal
 //! names counts, never a folder that merely looks like one of these.
 
-use std::cmp::Reverse;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::journal::{self, Parked};
 use crate::measure;
 use crate::model::{Action, ActionKind, FileStamp, Proof, Proposal, Risk};
-use crate::scan::{Entry, EntryKind, Scan};
+use crate::scan::{Entry, EntryKind};
 use crate::text;
 
-/// Adds the leftovers inside the scanned folder to `rows`.
-pub fn add(
-    rows: &mut Vec<Proposal>,
-    scan: &Scan,
+/// The leftovers inside `root`.
+pub fn find(
+    root: &Path,
+    excludes: &[PathBuf],
     journal_dir: &Path,
     home: &Path,
-) -> io::Result<()> {
-    let included = |p: &Parked| {
-        p.path.starts_with(&scan.root) && !scan.excludes.iter().any(|x| p.path.starts_with(x))
-    };
+) -> io::Result<Vec<Proposal>> {
+    let included =
+        |p: &Parked| p.path.starts_with(root) && !excludes.iter().any(|x| p.path.starts_with(x));
     let parked = journal::parked(journal_dir)?;
-    rows.extend(
-        parked
-            .iter()
-            .filter(|p| included(p))
-            .filter_map(|p| proposal(p, home)),
-    );
-    rows.sort_by_key(|p| (p.risk, Reverse(p.size)));
-    Ok(())
+    let included = parked.iter().filter(|p| included(p));
+    Ok(included.filter_map(|p| proposal(p, home)).collect())
 }
 
 fn proposal(parked: &Parked, home: &Path) -> Option<Proposal> {
@@ -45,10 +37,11 @@ fn proposal(parked: &Parked, home: &Path) -> Option<Proposal> {
         depth: 1,
         project: None,
         dataless: false,
-        contents: None,
     };
     let reason = text::leftover(&text::home_path(&parked.from, home));
     let mut p = Proposal::new(&entry, "leftovers", reason);
+    p.name = parked.from.file_name()?.to_string_lossy().into_owned();
+    p.kind = text::KIND_LEFTOVER.into();
     p.risk = Some(Risk::Free);
     p.allowed = vec![ActionKind::Delete, ActionKind::Trash];
     p.suggested = Some(Action::Delete);

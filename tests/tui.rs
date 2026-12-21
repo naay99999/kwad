@@ -6,7 +6,7 @@ use kwad::detect::large_media::LargeMedia;
 use kwad::detect::sensitive::Sensitive;
 use kwad::detect::{self, Ctx, Detector};
 use kwad::exec::{OpResult, Outcome};
-use kwad::model::{Action, ActionKind, Risk};
+use kwad::model::{Action, ActionKind};
 use kwad::tui::{App, Event, Screen, draw};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -530,119 +530,4 @@ fn any_terminal_size_can_be_drawn() {
             terminal.draw(|f| draw(f, &app)).unwrap();
         }
     }
-}
-
-/// One generated folder per risk, in repositories with different evidence.
-fn free_app(f: &Fixture) -> App {
-    f.file("w/a/bun.lock", "");
-    f.file("w/a/package.json", "");
-    f.file("w/a/node_modules/x", "1");
-    f.repo("w/a");
-    f.file("w/b/package.json", "");
-    f.file("w/b/node_modules/x", "1");
-    f.repo("w/b");
-    f.file("w/c/build/final.mp4", "1");
-    f.repo("w/c");
-    let titles = Risk::ALL.map(|r| (r.id(), kwad::text::risk_title(r)));
-    let mut rows = f.generated();
-    rows.sort_by_key(|p| p.risk);
-    let home = f.home().to_path_buf();
-    App::new(home.clone(), home, rows, titles.to_vec()).with_free_space(27_000_000_000)
-}
-
-#[test]
-fn freeing_space_groups_by_risk() {
-    let f = Fixture::new();
-    let app = free_app(&f);
-    assert!(app.selected().is_empty());
-    let text = screen_text(&app);
-    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} not in {text}"));
-    assert!(at("Free to rebuild") < at("Costs something"));
-    assert!(at("Costs something") < at("You decide"));
-    assert!(text.contains("27.0 GB free"));
-    assert!(text.contains("kwad tidy <PATH> · kwad undo"), "{text}");
-
-    let f = Fixture::new();
-    assert!(!screen_text(&copies(&f)).contains("kwad tidy"));
-}
-
-#[test]
-fn summary_puts_permanent_deletion_first() {
-    let f = Fixture::new();
-    let mut app = free_app(&f);
-    press(&mut app, " ");
-    code(&mut app, KeyCode::Down);
-    press(&mut app, " \n");
-    let text = screen_text(&app);
-    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} not in {text}"));
-    assert!(at("Delete 1 item permanently") < at("w/a/node_modules"));
-    assert!(at("This cannot be undone") < at("Move 1 item to the Trash"));
-    assert!(at("Move 1 item to the Trash") < at("w/b/node_modules"));
-    assert!(
-        matches!(press(&mut app, "\n"), Event::None),
-        "Enter does not confirm"
-    );
-    assert!(matches!(press(&mut app, "y"), Event::Execute(_)));
-}
-
-#[test]
-fn free_rows_can_go_to_the_trash_instead() {
-    let f = Fixture::new();
-    let mut app = free_app(&f);
-    code(&mut app, KeyCode::Right);
-    press(&mut app, "a");
-    code(&mut app, KeyCode::Down);
-    press(&mut app, "\n");
-    assert_eq!(app.selected(), [(0, Action::Trash)]);
-}
-
-#[test]
-fn undecided_rows_only_offer_the_trash() {
-    let f = Fixture::new();
-    let mut app = free_app(&f);
-    code(&mut app, KeyCode::End);
-    press(&mut app, " ");
-    assert!(app.selected().is_empty(), "no selecting them all at once");
-    code(&mut app, KeyCode::Right);
-    press(&mut app, " ");
-    assert_eq!(app.screen(), Screen::Edit);
-    assert!(!screen_text(&app).contains("Delete"));
-    press(&mut app, "\n");
-    assert_eq!(app.selected(), [(2, Action::Trash)]);
-}
-
-#[test]
-fn caches_of_running_apps_cannot_be_selected() {
-    let f = Fixture::new();
-    f.file("Library/Caches/com.spotify.client/a", "1");
-    let env = detect::Env {
-        running: ["com.spotify.client".to_string()].into(),
-        ..f.env()
-    };
-    let rows = f.free_rows(detect::caches::Caches { min_bytes: 1 }, &env);
-    let titles = vec![("costly", "Costs something")];
-    let home = f.home().to_path_buf();
-    let mut app = App::new(home.clone(), home, rows, titles);
-    code(&mut app, KeyCode::Right);
-    for key in [" ", "a", "g"] {
-        press(&mut app, key);
-        assert_eq!(app.screen(), Screen::List);
-        assert!(app.selected().is_empty());
-    }
-    assert!(screen_text(&app).contains("Quit it, then run kwad again"));
-}
-
-#[test]
-fn results_show_the_space_that_was_freed() {
-    let f = Fixture::new();
-    let mut app = free_app(&f);
-    app.show_results(vec![OpResult {
-        path: f.home().join("w/a/node_modules"),
-        outcome: Outcome::Deleted,
-    }]);
-    app.update_free_space(31_000_000_000);
-    let text = screen_text(&app);
-    assert!(text.contains("1 of 1 item done"), "{text}");
-    assert!(text.contains("Free space: 27.0 GB → 31.0 GB"));
-    assert!(!text.contains("kwad undo before"), "nothing to undo");
 }

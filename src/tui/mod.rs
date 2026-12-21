@@ -1,15 +1,21 @@
 //! The interactive screens.
 
 mod app;
+mod free;
+mod free_view;
 mod view;
 
 use std::io;
 use std::path::Path;
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, KeyCode, KeyEvent, KeyModifiers};
 
 pub use app::{App, Event, Screen};
+pub use free::{FreeApp, FreeScreen, Update};
+pub use free_view::draw_free;
 pub use view::draw;
 
 use crate::exec::OpResult;
@@ -48,9 +54,40 @@ pub fn run(
                 Event::Execute(plan) => {
                     terminal.draw(|f| view::draw_notice(f, text::WORKING))?;
                     app.show_results(execute(plan)?);
-                    if let Some(bytes) = fsops::free_space(app.root()) {
-                        app.update_free_space(bytes);
-                    }
+                }
+            }
+        }
+    })
+}
+
+/// Opens at once and adds what the scan finds as it arrives. The inner error is
+/// why the scan failed. Otherwise returns how many items could not be read.
+pub fn run_free(
+    mut app: FreeApp,
+    updates: &Receiver<Update>,
+    mut execute: impl FnMut(ConfirmedPlan) -> io::Result<Vec<OpResult>>,
+) -> io::Result<Result<usize, String>> {
+    /// Often enough to look alive while scanning.
+    const REFRESH: Duration = Duration::from_millis(100);
+    with_terminal(|terminal| {
+        loop {
+            if app.is_scanning()
+                && let Err(why) = app.update(updates.try_iter())
+            {
+                return Ok(Err(why));
+            }
+            terminal.draw(|f| draw_free(f, &app))?;
+            if app.is_scanning() && !event::poll(REFRESH)? {
+                continue;
+            }
+            let Some(k) = next_key()? else { continue };
+            match app.on_key(k) {
+                Event::None => {}
+                Event::Quit => return Ok(Ok(app.unreadable())),
+                Event::Execute(plan) => {
+                    terminal.draw(|f| view::draw_notice(f, text::WORKING))?;
+                    let results = execute(plan)?;
+                    app.show_results(results, fsops::free_space(app.root()));
                 }
             }
         }

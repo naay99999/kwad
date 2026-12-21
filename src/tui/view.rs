@@ -46,7 +46,9 @@ pub fn draw(f: &mut Frame, app: &App) {
         Screen::Summary => {
             let plan = app.plan.as_ref();
             let ready = plan.is_some_and(|p| p.issues().is_empty());
-            let lines = plan.map(|p| summary(p, app, width)).unwrap_or_default();
+            let lines = plan
+                .map(|p| summary(p, &app.root, &app.home, width))
+                .unwrap_or_default();
             let keys = if ready {
                 text::KEYS_SUMMARY
             } else {
@@ -56,7 +58,10 @@ pub fn draw(f: &mut Frame, app: &App) {
             app.scroll.set(scroll);
         }
         Screen::Results => {
-            let body = (results(app, width), app.scroll.get());
+            let body = (
+                results(&app.results, &app.root, &app.home, None, width),
+                app.scroll.get(),
+            );
             let scroll = frame(f, &place, body, footer(text::KEYS_RESULTS));
             app.scroll.set(scroll);
         }
@@ -92,7 +97,12 @@ pub(super) fn draw_notice(f: &mut Frame, notice: &str) {
 }
 
 /// Title bar, scrolled body and footer. Returns how far it really scrolled.
-fn frame(f: &mut Frame, place: &str, (lines, scroll): (Vec<Line>, usize), footer: Line) -> usize {
+pub(super) fn frame(
+    f: &mut Frame,
+    place: &str,
+    (lines, scroll): (Vec<Line>, usize),
+    footer: Line,
+) -> usize {
     let (body, rule) = chrome(f, place, "", footer);
     let scroll = scroll.min(lines.len().saturating_sub(body.height as usize));
     let hidden = lines.len().saturating_sub(scroll + body.height as usize);
@@ -126,17 +136,17 @@ fn chrome(f: &mut Frame, place: &str, right: &str, footer: Line) -> (Rect, Rect)
     (body, rule2)
 }
 
-fn draw_rule(f: &mut Frame, area: Rect) {
+pub(super) fn draw_rule(f: &mut Frame, area: Rect) {
     f.render_widget(Line::from("─".repeat(area.width as usize)).dim(), area);
 }
 
-fn body_text(f: &mut Frame, area: Rect, lines: Vec<Line>, scroll: usize) {
+pub(super) fn body_text(f: &mut Frame, area: Rect, lines: Vec<Line>, scroll: usize) {
     let visible = lines.into_iter().skip(scroll).take(area.height as usize);
     let visible: Vec<Line> = visible.map(printable).collect();
     f.render_widget(Paragraph::new(visible), area);
 }
 
-fn say_hidden(f: &mut Frame, rule: Rect, hidden: usize) {
+pub(super) fn say_hidden(f: &mut Frame, rule: Rect, hidden: usize) {
     if hidden > 0 {
         let more = text::more_lines(hidden);
         let area = right_side(rule, &more);
@@ -144,7 +154,7 @@ fn say_hidden(f: &mut Frame, rule: Rect, hidden: usize) {
     }
 }
 
-fn right_side(area: Rect, right: &str) -> Rect {
+pub(super) fn right_side(area: Rect, right: &str) -> Rect {
     let width = (right.width() as u16 + 1).min(area.width);
     Rect {
         x: area.right() - width,
@@ -153,28 +163,20 @@ fn right_side(area: Rect, right: &str) -> Rect {
     }
 }
 
-fn yellow() -> Style {
+pub(super) fn yellow() -> Style {
     Style::new().fg(Color::Yellow)
 }
 
 fn selection(app: &App) -> String {
     let rows = app.proposals.iter().zip(&app.chosen);
     let sizes: Vec<u64> = rows.filter(|(_, c)| **c).map(|(p, _)| p.size).collect();
-    let selection = text::selection(sizes.len(), sizes.iter().sum());
-    match app.free_space {
-        Some((_, now)) => format!("{} · {selection}", text::free_space(now)),
-        None => selection,
-    }
+    text::selection(sizes.len(), sizes.iter().sum())
 }
 
 /// Groups on the left, the current group's files on the right, and details of
 /// whatever the cursor is on below both.
 fn list(f: &mut Frame, app: &App, place: &str, footer: Line) {
-    let (body, bottom_rule) = chrome(f, place, &selection(app), footer);
-    if app.free_space.is_some() {
-        let more = Line::from(text::OTHER_COMMANDS).dim();
-        f.render_widget(more, bottom_rule);
-    }
+    let (body, _) = chrome(f, place, &selection(app), footer);
     if app.groups.is_empty() {
         f.render_widget(Line::from(text::NOTHING_TO_CLEAR), body);
         return;
@@ -235,7 +237,7 @@ fn list(f: &mut Frame, app: &App, place: &str, footer: Line) {
 }
 
 /// How far to scroll `len` rows so that `at` is in view, with some around it.
-fn centered(at: usize, area: Rect, len: usize) -> usize {
+pub(super) fn centered(at: usize, area: Rect, len: usize) -> usize {
     let height = area.height as usize;
     at.saturating_sub(height / 2)
         .min(len.saturating_sub(height))
@@ -357,13 +359,18 @@ fn edit(app: &App, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn summary(plan: &DraftPlan, app: &App, width: usize) -> Vec<Line<'static>> {
+pub(super) fn summary(
+    plan: &DraftPlan,
+    root: &Path,
+    home: &Path,
+    width: usize,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    let short = |path| text::short_path(path, &app.root, &app.home);
+    let short = |path| text::short_path(path, root, home);
     if !plan.issues().is_empty() {
         lines.push(Line::from(text::HEADING_ISSUES).bold().red());
         for issue in plan.issues() {
-            let issue = text::issue(issue, &app.root, &app.home);
+            let issue = text::issue(issue, root, home);
             wrapped(&mut lines, &issue, 2, width, Style::new().fg(Color::Red));
         }
         lines.push(Line::default());
@@ -421,12 +428,18 @@ fn summary(plan: &DraftPlan, app: &App, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn results(app: &App, width: usize) -> Vec<Line<'static>> {
+pub(super) fn results(
+    results: &[OpResult],
+    root: &Path,
+    home: &Path,
+    space: Option<(u64, u64)>,
+    width: usize,
+) -> Vec<Line<'static>> {
     let done = |o: &Outcome| matches!(o, Outcome::Done { .. } | Outcome::Deleted);
-    let succeeded = app.results.iter().filter(|r| done(&r.outcome)).count();
-    let heading = text::heading_results(succeeded, app.results.len());
+    let succeeded = results.iter().filter(|r| done(&r.outcome)).count();
+    let heading = text::heading_results(succeeded, results.len());
     let mut lines = vec![Line::from(heading).bold()];
-    if let Some((before, now)) = app.free_space {
+    if let Some((before, now)) = space {
         wrapped(
             &mut lines,
             &text::freed(before, now),
@@ -435,8 +448,8 @@ fn results(app: &App, width: usize) -> Vec<Line<'static>> {
             Style::new(),
         );
     }
-    for r in &app.results {
-        let path = text::short_path(&r.path, &app.root, &app.home);
+    for r in results {
+        let path = text::short_path(&r.path, root, home);
         let (label, why) = text::outcome(&r.outcome);
         let style = match r.outcome {
             Outcome::Done { .. } | Outcome::Deleted => Style::new(),
@@ -449,7 +462,7 @@ fn results(app: &App, width: usize) -> Vec<Line<'static>> {
         }
     }
     let can_undo = |r: &OpResult| matches!(r.outcome, Outcome::Done { .. });
-    if app.results.iter().any(can_undo) {
+    if results.iter().any(can_undo) {
         lines.push(Line::default());
         wrapped(&mut lines, text::HOW_TO_UNDO, 0, width, Style::new().dim());
     }
@@ -479,14 +492,20 @@ fn split_sara_am(s: &str) -> String {
     out
 }
 
-fn printable(line: Line) -> Line<'static> {
+pub(super) fn printable(line: Line) -> Line<'static> {
     let spans = line.spans.into_iter();
     let spans = spans.map(|s| Span::styled(split_sara_am(&s.content), s.style));
     Line::from(spans.collect::<Vec<_>>()).style(line.style)
 }
 
 /// Adds `s` as one or more indented lines, so that nothing is cut off.
-fn wrapped(lines: &mut Vec<Line<'static>>, s: &str, indent: usize, width: usize, style: Style) {
+pub(super) fn wrapped(
+    lines: &mut Vec<Line<'static>>,
+    s: &str,
+    indent: usize,
+    width: usize,
+    style: Style,
+) {
     let room = width.saturating_sub(indent + 1).max(8);
     let mut line = String::new();
     for c in s.chars() {
@@ -500,7 +519,7 @@ fn wrapped(lines: &mut Vec<Line<'static>>, s: &str, indent: usize, width: usize,
 }
 
 /// Shortens `s` in the middle, keeping the start and the extension.
-fn fit(s: &str, width: usize) -> String {
+pub(super) fn fit(s: &str, width: usize) -> String {
     if s.width() <= width {
         return s.to_string();
     }
@@ -523,6 +542,6 @@ fn fit(s: &str, width: usize) -> String {
     format!("{start}…{end}")
 }
 
-fn pad(s: &str, width: usize) -> String {
+pub(super) fn pad(s: &str, width: usize) -> String {
     format!("{s}{:1$}", "", width.saturating_sub(s.width()))
 }

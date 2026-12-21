@@ -5,13 +5,14 @@ use std::io;
 use std::os::macos::fs::MetadataExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 use objc2_foundation::{NSNumber, NSURL, NSURLIsPackageKey};
 
 use crate::fsops::PARKED_PREFIX;
-use crate::measure::{self, Contents};
 use crate::model::FileStamp;
+use crate::parallel;
 
 const PROJECT_MARKERS: [&str; 14] = [
     ".git",
@@ -85,7 +86,8 @@ pub struct Entry {
     pub path: PathBuf,
     pub kind: EntryKind,
     pub stamp: FileStamp,
-    /// Total size, including the contents of folders.
+    /// Total size, including the contents of folders. Zero for folders when freeing
+    /// space, where the detector measures only those that it may offer.
     pub size: u64,
     pub modified: SystemTime,
     /// 1 for items directly inside the scanned folder.
@@ -93,8 +95,6 @@ pub struct Entry {
     /// The outermost project folder containing this item.
     pub project: Option<PathBuf>,
     pub dataless: bool,
-    /// For generated folders, when all of it could be checked.
-    pub contents: Option<Contents>,
 }
 
 #[derive(Debug)]
@@ -108,7 +108,7 @@ pub struct Scan {
 pub struct ScanOptions {
     pub home: PathBuf,
     pub excludes: Vec<PathBuf>,
-    /// Treat generated folders as one item and measure them, to free space.
+    /// To free space: treat generated folders as one item.
     pub generated: bool,
 }
 
@@ -127,9 +127,23 @@ struct Pending {
     hidden: bool,
 }
 
+impl ScanOptions {
+    /// What to leave out, as the paths that a scan would report.
+    pub fn excluded(&self) -> Vec<PathBuf> {
+        self.excludes.iter().map(|p| canonical(p)).collect()
+    }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// `progress` receives the number of items found so far.
-pub fn scan(root: &Path, opts: &ScanOptions, progress: &dyn Fn(usize)) -> Result<Scan, ScanError> {
-    let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+pub fn scan(
+    root: &Path,
+    opts: &ScanOptions,
+    progress: &(dyn Fn(usize) + Sync),
+) -> Result<Scan, ScanError> {
     let root = root.canonicalize().map_err(ScanError::Io)?;
     let home = canonical(&opts.home);
     let library = home.join("Library");
@@ -147,25 +161,20 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &dyn Fn(usize)) -> Result
     // Without this, a root we may not read would look like an empty one.
     fs::read_dir(&root).map_err(ScanError::Io)?;
 
-    let excludes: Vec<PathBuf> = opts.excludes.iter().map(|p| canonical(p)).collect();
+    let excludes = opts.excluded();
     let skip = [excludes.clone(), vec![library]].concat();
 
-    let mut result = Scan {
-        root: root.clone(),
-        entries: Vec::new(),
-        unreadable: 0,
-        excludes,
-    };
-    let mut pending = vec![Pending {
+    let start = Pending {
         project: enclosing_project(&root, &home),
-        path: root,
+        path: root.clone(),
         depth: 0,
         hidden: false,
-    }];
-    while let Some(dir) = pending.pop() {
-        let Some(children) = read_children(&dir.path, &mut result.unreadable) else {
-            continue;
-        };
+    };
+    let found = Mutex::new((Vec::new(), 0));
+    parallel::each(vec![start], |dir, pending| {
+        let mut unreadable = 0;
+        let children = read_children(&dir.path, &mut unreadable).unwrap_or_default();
+        let mut entries = Vec::new();
         for (path, meta) in children {
             if skip.contains(&path) || meta.file_type().is_symlink() {
                 continue;
@@ -203,17 +212,12 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &dyn Fn(usize)) -> Result
             if (is_hidden || dir.hidden) && !is_generated {
                 continue;
             }
-            let contents = (opts.generated && is_generated && !dataless)
-                .then(|| measure::contents(&path))
-                .flatten();
-            let size = match (kind, &contents) {
-                (_, Some(contents)) => contents.bytes,
-                (EntryKind::File, _) => meta.len(),
-                // Nothing to free in here, so do not spend time on it.
+            let size = match kind {
+                EntryKind::File => meta.len(),
                 _ if opts.generated => 0,
                 _ => total_size(&path),
             };
-            result.entries.push(Entry {
+            entries.push(Entry {
                 path,
                 kind,
                 stamp: FileStamp::from_metadata(&meta),
@@ -222,13 +226,21 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &dyn Fn(usize)) -> Result
                 depth: dir.depth + 1,
                 project: dir.project.clone(),
                 dataless,
-                contents,
             });
-            progress(result.entries.len());
         }
-    }
-    result.entries.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(result)
+        let mut found = found.lock().unwrap();
+        found.0.append(&mut entries);
+        found.1 += unreadable;
+        progress(found.0.len());
+    });
+    let (mut entries, unreadable) = found.into_inner().unwrap();
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(Scan {
+        root,
+        entries,
+        unreadable,
+        excludes,
+    })
 }
 
 fn read_children(dir: &Path, unreadable: &mut usize) -> Option<Vec<(PathBuf, Metadata)>> {

@@ -32,19 +32,22 @@ Before 0.2, `kwad <PATH>` organised a folder. That is now `kwad tidy <PATH>`.
 
 `--exclude <PATH>` leaves out a folder or file, and can be repeated.
 
-The screen has groups on the left and the files of the current group on the right. The reasons
-for a suggestion appear below them when you move to a file.
+The screen opens at once and fills up while kwad looks around. It has one list, grouped by risk and
+then by project. Details of the current line are at the bottom.
 
 | Key | What it does |
 |---|---|
 | `↑` `↓` | Move |
-| `←` `→` or `tab` | Switch between groups and files |
-| `space` | Select or clear a file, or a whole group when you are on the left |
-| `g` | Select or clear the whole group |
-| `a` | Change the action, destination or new name of a file |
-| `enter` | Review what you selected |
+| `space` | Select or clear a line, or on a title everything below it |
+| `→` `←` | Open or close a group or project |
+| `a` | Switch between deleting permanently and the Trash |
+| `enter` | Review what you selected, once the scan is done |
 | `y` | Confirm (only on the review screen) |
+| `?` | Help |
 | `esc` / `q` | Back / quit |
+
+`kwad tidy` has groups on the left and files on the right. There, `tab` switches sides, `g` selects a
+whole group, and `a` changes the action, destination or new name of a file.
 
 The letter keys also work when your keyboard is set to Thai.
 
@@ -97,7 +100,7 @@ It leaves projects (folders with `.git`, `package.json` and so on) alone.
 ```
 
 To add a detector, write a module in `src/detect/` that implements `Detector` and add one line to
-`detect::tidy()` or `detect::free()`. Detectors only read; all changes to files happen in `exec.rs` and `undo.rs`. User-facing
+`detect::tidy()` or `detect::space::find`. Detectors only read; all changes to files happen in `exec.rs` and `undo.rs`. User-facing
 text is in `src/text.rs`.
 
 ### Release

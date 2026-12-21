@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 use kwad::detect::generated::Generated;
+use kwad::detect::space;
 use kwad::detect::{self, Ctx, Detector, Env};
 use kwad::fsops::{Trash, rename_excl};
 use kwad::model::{Action, Proposal};
@@ -110,6 +112,21 @@ impl Fixture {
     pub fn free_rows(&self, detector: impl Detector + 'static, env: &Env) -> Vec<Proposal> {
         let scan = self.scan_generated();
         detect::run(&[Box::new(detector)], &Ctx { scan: &scan, env })
+    }
+
+    /// Everything that `kwad` itself would find.
+    pub fn space(&self) -> Vec<Proposal> {
+        let options = ScanOptions {
+            generated: true,
+            ..self.options()
+        };
+        let rows = Mutex::new(vec![]);
+        let emit = |p| rows.lock().unwrap().push(p);
+        let (env, journal) = (self.env(), self.journal());
+        space::find(&self.home, &options, &env, &journal, &|_| {}, &emit).unwrap();
+        let mut rows = rows.into_inner().unwrap();
+        space::sort(&mut rows);
+        rows
     }
 
     /// Generated folders of any size.

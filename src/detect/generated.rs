@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use super::{Ctx, Detector, Findings, sensitive};
@@ -35,14 +36,16 @@ pub struct Generated {
 }
 
 struct Verdict {
+    kind: String,
     risk: Risk,
     reason: String,
     evidence: Vec<PathBuf>,
 }
 
 impl Verdict {
-    fn new(risk: Risk, reason: String, evidence: Vec<PathBuf>) -> Self {
+    fn new(kind: &str, risk: Risk, reason: String, evidence: Vec<PathBuf>) -> Self {
         Verdict {
+            kind: kind.into(),
             risk,
             reason,
             evidence,
@@ -60,29 +63,52 @@ impl Detector for Generated {
     }
 
     fn detect(&self, ctx: &Ctx) -> Findings {
-        let mut findings = Findings::default();
+        let found = Mutex::new(Vec::new());
+        self.each(ctx, &|p| found.lock().unwrap().push(p));
+        let mut proposals = found.into_inner().unwrap();
+        proposals.sort_by(|a, b| a.path.cmp(&b.path));
+        Findings {
+            proposals,
+            forbids: vec![],
+        }
+    }
+}
+
+impl Generated {
+    /// Calls `emit` with each finding as soon as it is measured, from any thread.
+    pub fn each(&self, ctx: &Ctx, emit: &(dyn Fn(Proposal) + Sync)) {
+        let mut candidates = Vec::new();
         for e in &ctx.scan.entries {
             if !matches!(e.kind, EntryKind::NodeModules | EntryKind::Generated) {
                 continue;
             }
             let profiles = cargo_profiles(e);
-            if !profiles.is_empty() {
-                for (profile, verdict) in profiles {
-                    findings
-                        .proposals
-                        .extend(self.proposal(&profile, verdict, ctx));
-                }
-            } else if let Some(verdict) = judge(e) {
-                findings.proposals.extend(self.proposal(e, verdict, ctx));
+            if profiles.is_empty() {
+                candidates.extend(judge(e).map(|verdict| (e.clone(), verdict)));
+            } else {
+                candidates.extend(profiles);
             }
         }
-        findings
+        let folders: Vec<_> = candidates.iter().map(|(e, _)| e.path.clone()).collect();
+        measure::each(&folders, &|i, contents| {
+            let (e, verdict) = &candidates[i];
+            let proposal = contents.and_then(|c| self.proposal(e, verdict, c, ctx));
+            if let Some(p) = proposal {
+                emit(p);
+            }
+        });
     }
-}
 
-impl Generated {
-    fn proposal(&self, e: &Entry, verdict: Verdict, ctx: &Ctx) -> Option<Proposal> {
-        let contents = e.contents.clone().filter(|c| !c.has_git)?;
+    fn proposal(
+        &self,
+        e: &Entry,
+        verdict: &Verdict,
+        contents: Contents,
+        ctx: &Ctx,
+    ) -> Option<Proposal> {
+        if contents.has_git {
+            return None;
+        }
         let tracked = match &e.project {
             Some(project) => git::tracks_inside(&e.path, project),
             None => Tracked::Unknown,
@@ -94,7 +120,9 @@ impl Generated {
         if risk == Risk::Free && tracked == Tracked::Unknown {
             risk = Risk::Costly;
         }
-        let mut p = Proposal::new(e, self.id(), verdict.reason);
+        let mut p = Proposal::new(e, self.id(), verdict.reason.clone());
+        p.size = contents.bytes;
+        p.kind = verdict.kind.clone();
         p.risk = Some(risk);
         p.allowed = vec![ActionKind::Trash];
         match tracked {
@@ -107,7 +135,7 @@ impl Generated {
                 p.suggested = Some(Action::Delete);
                 p.proof = Some(Proof {
                     project: e.project.clone(),
-                    evidence: verdict.evidence,
+                    evidence: verdict.evidence.clone(),
                     contents,
                 });
             }
@@ -135,26 +163,36 @@ impl Generated {
 fn judge(e: &Entry) -> Option<Verdict> {
     let project = e.project.as_deref().or(e.path.parent())?;
     let beside = e.path.parent()?;
+    let folder_name = e.path.file_name()?.to_string_lossy();
+    let folder_name = folder_name.as_ref();
     if e.kind == EntryKind::NodeModules {
         if let Some((lock, name, command)) = nearest(&e.path, project, &PACKAGE_LOCKS) {
             let reason = text::reinstallable(name, command);
-            return Some(Verdict::new(Risk::Free, reason, vec![lock]));
+            return Some(Verdict::new(folder_name, Risk::Free, reason, vec![lock]));
         }
         let list = nearest(&e.path, project, &[("package.json", "")])?.0;
         let reason = text::no_lockfile("package.json");
-        return Some(Verdict::new(Risk::Costly, reason, vec![list]));
+        return Some(Verdict::new(folder_name, Risk::Costly, reason, vec![list]));
     }
     if e.path.join("pyvenv.cfg").is_file() {
         if let Some((lock, name, command)) = nearest(&e.path, project, &PYTHON_LOCKS) {
             let reason = text::reinstallable(name, command);
-            return Some(Verdict::new(Risk::Free, reason, vec![lock]));
+            return Some(Verdict::new(folder_name, Risk::Free, reason, vec![lock]));
         }
         let lists = PYTHON_LISTS.map(|name| (name, ""));
         return Some(match nearest(&e.path, project, &lists) {
-            Some((list, name, _)) => {
-                Verdict::new(Risk::Costly, text::no_lockfile(name), vec![list])
-            }
-            None => Verdict::new(Risk::Unsure, text::NO_PACKAGE_LIST.into(), vec![]),
+            Some((list, name, _)) => Verdict::new(
+                folder_name,
+                Risk::Costly,
+                text::no_lockfile(name),
+                vec![list],
+            ),
+            None => Verdict::new(
+                folder_name,
+                Risk::Unsure,
+                text::NO_PACKAGE_LIST.into(),
+                vec![],
+            ),
         });
     }
     if e.path.ends_with(".next") {
@@ -162,10 +200,15 @@ fn judge(e: &Entry) -> Option<Verdict> {
         if let Some(config) = configs.find(|c| c.is_file()) {
             let name = config.file_name()?.to_string_lossy().into_owned();
             let reason = text::rebuildable("Next.js", &name, "next build");
-            return Some(Verdict::new(Risk::Free, reason, vec![config]));
+            return Some(Verdict::new(folder_name, Risk::Free, reason, vec![config]));
         }
     }
-    Some(Verdict::new(Risk::Unsure, text::BUILD_NAME.into(), vec![]))
+    Some(Verdict::new(
+        folder_name,
+        Risk::Unsure,
+        text::BUILD_NAME.into(),
+        vec![],
+    ))
 }
 
 /// Looks beside the folder and upwards to the project's root, where monorepos
@@ -208,20 +251,20 @@ fn cargo_profiles(e: &Entry) -> Vec<(Entry, Verdict)> {
     }
     profiles.sort();
     let entry = |path: PathBuf| {
-        let contents = measure::contents(&path);
         let meta = fs::symlink_metadata(&path).ok()?;
         let mut evidence = evidence.to_vec();
         evidence.push(path.join(".cargo-lock"));
         let reason = text::rebuildable("cargo", "Cargo.toml", "cargo build");
         let entry = Entry {
             stamp: FileStamp::from_metadata(&meta),
-            size: contents.as_ref().map_or(0, |c: &Contents| c.bytes),
             modified: meta.modified().unwrap_or(e.modified),
-            contents,
             path,
             ..e.clone()
         };
-        Some((entry, Verdict::new(Risk::Free, reason, evidence)))
+        Some((
+            entry,
+            Verdict::new(text::KIND_CARGO, Risk::Free, reason, evidence),
+        ))
     };
     profiles.into_iter().filter_map(entry).collect()
 }

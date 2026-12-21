@@ -65,8 +65,6 @@ pub struct App {
     /// Drawing limits this to the length of the text.
     pub(super) scroll: Cell<usize>,
     pub(super) results: Vec<OpResult>,
-    /// When freeing space: how much was free at the start, and is now.
-    pub(super) free_space: Option<(u64, u64)>,
     pub(super) message: Option<&'static str>,
 }
 
@@ -94,25 +92,8 @@ impl App {
             plan: None,
             scroll: Cell::new(0),
             results: vec![],
-            free_space: None,
             message: None,
         }
-    }
-
-    /// Shows how much space is free, for the mode that is about freeing it.
-    pub fn with_free_space(mut self, bytes: u64) -> Self {
-        self.free_space = Some((bytes, bytes));
-        self
-    }
-
-    pub fn update_free_space(&mut self, bytes: u64) {
-        if let Some((_, now)) = &mut self.free_space {
-            *now = bytes;
-        }
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
     }
 
     pub fn screen(&self) -> Screen {
@@ -257,10 +238,6 @@ impl App {
     }
 
     fn open_edit(&mut self) {
-        if self.proposals[self.cursor].allowed.is_empty() {
-            self.message = Some(text::NOT_NOW);
-            return;
-        }
         self.edit = Edit::Menu { index: 0 };
         self.screen = Screen::Edit;
     }
@@ -275,10 +252,8 @@ impl App {
             KeyCode::Down => *index = (*index + 1).min(allowed.len().saturating_sub(1)),
             KeyCode::Esc => self.screen = Screen::List,
             KeyCode::Enter => match allowed.get(*index) {
-                Some(ActionKind::Delete) => {
-                    self.screen = Screen::List;
-                    self.choose(self.cursor, Action::Delete);
-                }
+                // Organising a folder never deletes anything for good.
+                Some(ActionKind::Delete) => {}
                 Some(ActionKind::Trash) => {
                     self.screen = Screen::List;
                     self.choose(self.cursor, Action::Trash);
@@ -384,9 +359,8 @@ impl App {
     }
 }
 
-/// Splits the proposals into groups, and sorts them to match. Rows with a risk
-/// keep the order they came in. The others are grouped by detector:
-/// what frees the most space comes first. What may not be trashed comes last,
+/// Splits the proposals into groups, one per detector, and sorts them to match.
+/// What frees the most space comes first. What may not be trashed comes last,
 /// followed by rows that stand out of their group because they have no suggestion.
 fn grouped(
     proposals: Vec<Proposal>,
@@ -395,22 +369,18 @@ fn grouped(
     let mut sections: Vec<(&'static str, Vec<Proposal>)> =
         titles.iter().map(|(_, title)| (*title, vec![])).collect();
     for p in proposals {
-        if let Some(i) = titles.iter().position(|(id, _)| *id == p.group()) {
+        if let Some(i) = titles.iter().position(|(id, _)| *id == p.detector) {
             sections[i].1.push(p);
         }
     }
-    let by_risk = |rows: &[Proposal]| rows.iter().any(|p| p.risk.is_some());
     let mut undecided = Vec::new();
     for (_, rows) in &mut sections {
-        if !by_risk(rows) && rows.iter().any(|p| p.suggested.is_some()) {
+        if rows.iter().any(|p| p.suggested.is_some()) {
             let stands_out = |p: &mut Proposal| p.suggested.is_none() && p.keep_one_of.is_none();
             undecided.extend(rows.extract_if(.., stands_out));
         }
     }
     sections.sort_by_key(|(_, rows)| {
-        if by_risk(rows) {
-            return (false, Reverse(0));
-        }
         let to_trash = rows.iter().filter(|p| p.suggested == Some(Action::Trash));
         let bytes: u64 = to_trash.map(|p| p.size).sum();
         let can_trash = |p: &Proposal| p.allowed.contains(&ActionKind::Trash);
@@ -460,6 +430,7 @@ pub(super) fn from_thai_layout(code: KeyCode) -> KeyCode {
         KeyCode::Char('ฟ') => KeyCode::Char('a'),
         KeyCode::Char('ๆ') => KeyCode::Char('q'),
         KeyCode::Char('เ') => KeyCode::Char('g'),
+        KeyCode::Char('ฦ') => KeyCode::Char('?'),
         code => code,
     }
 }

@@ -68,7 +68,7 @@ impl Action {
 }
 
 /// How much it would hurt to lose an item, from least to most.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Risk {
     /// A command brings it back at no cost.
     Free,
@@ -118,6 +118,11 @@ pub struct Proposal {
     pub keep_one_of: Option<u64>,
     /// What the reasons rely on; trashing it in the same batch deserves a warning.
     pub evidence: Vec<PathBuf>,
+    /// The project that the item is part of, if any.
+    pub project: Option<PathBuf>,
+    /// What to call the item in a list, and what kind of thing it is.
+    pub name: String,
+    pub kind: String,
     /// Set when freeing space, where rows are grouped by risk.
     pub risk: Option<Risk>,
     pub proof: Option<Proof>,
@@ -149,6 +154,14 @@ impl Proposal {
             allowed,
             keep_one_of: None,
             evidence: vec![],
+            project: e.project.clone(),
+            name: e
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            kind: String::new(),
             risk: None,
             proof: None,
             owners: vec![],

@@ -7,6 +7,7 @@ pub mod git;
 pub mod journal;
 pub mod measure;
 pub mod model;
+pub mod parallel;
 pub mod plan;
 pub mod report;
 pub mod scan;
